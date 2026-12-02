@@ -303,10 +303,40 @@ async with tracer.run("custom computer-use agent") as run:
       <p>Some computer-use agents fail before a screenshot or URL exists because the persistent browser profile cannot be reused safely. A trace should capture the browser launch, connect, and recovery boundary instead of relying only on a stale profile lock file or process name.</p>
       <ul>
         <li>Record <code>session_mode</code>, browser/session/target id, and a redacted profile id or user data directory token.</li>
-        <li>Capture the CDP attach/probe timing, endpoint, timeout, error, and final connection state.</li>
+        <li>Capture CDP attach/probe timing, the timeout, a sanitized error reason, and the final connection state. Use an endpoint label in shared traces.</li>
         <li>Preserve detected process ids, lock/probe results, approval source, and recovery action, such as reuse, attach, isolated-session fallback, user-approved reset, or blocked reset.</li>
         <li>Keep local paths, usernames, process details, cookies, and profile contents redacted by default for public exports.</li>
       </ul>
+      <h3 id="trace-hosted-chrome-attachment">Trace an attachment before a page exists</h3>
+      <p>A hosted browser can keep running after a CDP client disconnects. An explicit pause stops the runtime. Record the runtime state from the hosting service and the outcome of the CDP attempt as separate observations. A connection timeout can also happen while the hosting service reports <code>running</code>. See the <a href="https://cloudbrowser.tv/docs/browsers">Cloudbrowser lifecycle reference</a> for an example of these states.</p>
+      <p>Call this helper inside a BrowserTrace run with an active Playwright instance. Pass a plain lifecycle status such as <code>running</code> or <code>paused</code> from your host. Keep the connection URL in the process environment and out of step metadata and exception text.</p>
+      <pre><code>import os
+from time import monotonic
+
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+
+async def attach_chrome(run, playwright, runtime_state, timeout_ms=20_000):
+    started = monotonic()
+
+    def timing():
+        return {"runtime_state": runtime_state,
+                "elapsed_ms": round((monotonic() - started) * 1_000),
+                "timeout_ms": timeout_ms}
+
+    try:
+        browser = await playwright.chromium.connect_over_cdp(
+            os.environ["CDP_WS_URL"], timeout=timeout_ms
+        )
+    except PlaywrightError as exc:
+        reason = "timeout" if isinstance(exc, PlaywrightTimeout) else "connection_error"
+        run.step(action="Attach to hosted Chrome", status="error",
+                 error="CDP attach failed", reason=reason, **timing())
+        raise RuntimeError("CDP attach failed") from None
+
+    run.step(action="Attach to hosted Chrome", **timing())
+    return browser</code></pre>
     </section>
 
     <section>
